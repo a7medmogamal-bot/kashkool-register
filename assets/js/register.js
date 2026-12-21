@@ -3,7 +3,7 @@
    ============================================================ */
 import { APP_NAME, APP_TAGLINE } from "./config.js";
 import { store, saveErrorInfo, describeAuthError } from "./store.js";
-import { h, icon, toast, sound, fmtTime, dayKey, fmtDayFull, initials, confirmBox, sheet, applyPrefs, cachedPrefs } from "./ui.js";
+import { h, icon, toast, sound, fmtTime, dayKey, fmtDayFull, initials, confirmBox, sheet, applyPrefs, cachedPrefs, mountFallbackBar } from "./ui.js";
 import { searchStudents, learnedMapFor, rememberPick } from "./arabic.js";
 
 const root = document.getElementById("root");
@@ -32,7 +32,7 @@ function renderLogin() {
     btn.textContent = "بيدخل…";
     try {
       await store.signIn();
-      if (store.user) { await start(); return; }
+      if (store.user) { await start(); showProfileError(); return; }
       btn.disabled = false;
       btn.textContent = "الدخول بحساب جوجل";
     } catch (e) {
@@ -565,9 +565,18 @@ async function start() {
   }
 }
 
+// لو أول كتابة بعد الدخول فشلت، السبب لازم يتقال (غالبًا القواعد مش منشورة)
+function showProfileError() {
+  const info = store.profileError;
+  if (!info) return;
+  store.clearProfileError();
+  toast(info.title, { type: "err", sub: info.sub, ms: 9000 });
+}
+
 async function boot() {
   applyPrefs(cachedPrefs());
   try { await store.init(); } catch (e) {}
+  if (store.fallback) mountFallbackBar();
   let user = null;
   try { user = await store.restore(); } catch (e) {}
   if (!user && store.mode === "live") {
@@ -576,6 +585,7 @@ async function boot() {
   }
   if (!user) { renderLogin(); return; }
   await start();
+  showProfileError();
 }
 
 window.addEventListener("hashchange", () => { if (refs) render(); });
