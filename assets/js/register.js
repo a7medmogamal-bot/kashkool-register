@@ -2,7 +2,7 @@
    موقع الحضور — تسجيل الحضور بالكارت أو بالاسم
    ============================================================ */
 import { APP_NAME, APP_TAGLINE } from "./config.js";
-import { store } from "./store.js";
+import { store, saveErrorInfo, describeAuthError } from "./store.js";
 import { h, icon, toast, sound, fmtTime, dayKey, fmtDayFull, initials, confirmBox, sheet, applyPrefs, cachedPrefs } from "./ui.js";
 import { searchStudents, learnedMapFor, rememberPick } from "./arabic.js";
 
@@ -16,7 +16,18 @@ function renderLogin() {
     h("span", { class: "ic", html: '<svg viewBox="0 0 24 24"><path fill="#4285F4" d="M21.6 12.2c0-.7-.06-1.4-.18-2.1H12v3.9h5.4a4.7 4.7 0 0 1-2 3.1v2.6h3.2c1.9-1.7 3-4.3 3-7.5Z"/><path fill="#34A853" d="M12 22c2.7 0 4.9-.9 6.6-2.3l-3.2-2.6c-.9.6-2 1-3.4 1a5.9 5.9 0 0 1-5.6-4.1H3.1v2.7A10 10 0 0 0 12 22Z"/><path fill="#FBBC05" d="M6.4 14a6 6 0 0 1 0-3.9V7.4H3.1a10 10 0 0 0 0 9.2L6.4 14Z"/><path fill="#EA4335" d="M12 6a5.4 5.4 0 0 1 3.8 1.5l2.8-2.8A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.9 5.4l3.3 2.7A5.9 5.9 0 0 1 12 6Z"/></svg>' }),
     "الدخول بحساب جوجل"
   );
+  const errBox = h("div", { class: "login-err" });
+  const showErr = (info) => {
+    if (!info) { errBox.style.display = "none"; errBox.innerHTML = ""; return; }
+    errBox.innerHTML = "";
+    errBox.append(h("b", {}, info.title), h("span", {}, info.sub));
+    errBox.style.display = "block";
+  };
+  if (store.authError) showErr(describeAuthError(store.authError));
+
   btn.addEventListener("click", async () => {
+    store.clearAuthError();
+    showErr(null);
     btn.disabled = true;
     btn.textContent = "بيدخل…";
     try {
@@ -27,7 +38,9 @@ function renderLogin() {
     } catch (e) {
       btn.disabled = false;
       btn.textContent = "الدخول بحساب جوجل";
-      toast("مقدرتش أدخلك", { type: "err", sub: "جرّب تاني" });
+      const info = describeAuthError(e);
+      showErr(info);
+      toast(info.title, { type: "err", sub: info.sub, ms: 7000 });
     }
   });
 
@@ -40,6 +53,7 @@ function renderLogin() {
       h("h1", {}, APP_NAME),
       h("p", { class: "tag" }, "شاشة الحضور — بالكارت أو بالاسم"),
       btn,
+      errBox,
       h("div", { class: "login-feats" },
         h("div", { class: "login-feat" }, icon("grid"), "اختار المجموعة من القايمة"),
         h("div", { class: "login-feat" }, icon("search"), "دوّر على الطالب واضغط «حضر»"),
@@ -117,7 +131,7 @@ function paintFoot() {
 async function patchSettings(p) {
   S.settings = { ...(S.settings || {}), ...p };
   applyPrefs(S.settings);
-  try { await store.saveSettings(p); } catch (e) {}
+  try { await store.saveSettings(p); } catch (e) { const info = saveErrorInfo(e); toast(info.title, { type: "err", sub: info.sub, ms: 7000 }); }
 }
 
 function segBox(options, value, onChange) {
@@ -193,7 +207,7 @@ async function selectGroup(gid, opts = {}) {
       open = await store.openSession(gid, g.name);
       toast("الحصة بدأت", { sub: g.name });
       await loadGroups();
-    } catch (e) { toast("مقدرتش أبدأ الحصة", { type: "err" }); }
+    } catch (e) { const info = saveErrorInfo(e); toast(info.title, { type: "err", sub: info.sub, ms: 7000 }); }
   }
   S.session = open;
   if (open) {
@@ -230,7 +244,8 @@ async function markPresent(st) {
     render();
     notify("ok", st.name, "اتسجل بالاسم · " + fmtTime(Date.now()));
   } catch (e) {
-    toast("مقدرتش أسجل", { type: "err" });
+    const info = saveErrorInfo(e);
+    toast(info.title, { type: "err", sub: info.sub, ms: 7000 });
   }
 }
 
@@ -278,7 +293,8 @@ async function handleCard(rawId) {
     notify("ok", card.name, "تم الحضور · " + fmtTime(Date.now()));
   } catch (e) {
     sound.err();
-    notify("err", "مش قادر أسجل دلوقتي", "جرّب تاني");
+    const info = saveErrorInfo(e);
+    notify("err", info.title, info.sub);
   } finally {
     busy = false;
   }
@@ -331,6 +347,7 @@ function notify(kind, name, sub) {
 /* ==================== الرسم ==================== */
 function render() {
   if (!refs) return;
+  if (store.mode === "live" && !store.user) { refs = null; root.innerHTML = ""; renderLogin(); return; }
   paintSide();
   const { main, titleEl, subEl, actions } = refs;
   main.innerHTML = "";
@@ -398,11 +415,16 @@ function sessionView() {
       ? h("button", { class: "btn btn-ghost", type: "button", on: { click: async () => {
           const ok = await confirmBox("تقفل حصة " + S.group.name + "؟", { ok: "انتهى", sub: "الغياب هيتحسب على اللي مش مسجل" });
           if (!ok) return;
-          await store.closeSession(S.gid, S.session.id);
-          S.session = null;
-          await loadGroups();
-          toast("الحصة قفلت", { sub: S.group.name });
-          render();
+          try {
+            await store.closeSession(S.gid, S.session.id);
+            S.session = null;
+            await loadGroups();
+            toast("الحصة قفلت", { sub: S.group.name });
+            render();
+          } catch (e) {
+            const info = saveErrorInfo(e);
+            toast(info.title, { type: "err", sub: info.sub, ms: 7000 });
+          }
         } } }, "قفل الحصة")
       : h("button", { class: "btn btn-primary", type: "button", on: { click: () => selectGroup(S.gid, { autoOpen: true }) } }, "ابدأ الحصة")
   ));
