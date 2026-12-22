@@ -3,8 +3,8 @@
    ============================================================ */
 import { APP_NAME, APP_TAGLINE } from "./config.js";
 import { store, saveErrorInfo, describeAuthError } from "./store.js";
-import { h, icon, toast, sound, fmtTime, dayKey, fmtDayFull, initials, confirmBox, sheet, applyPrefs, cachedPrefs, mountFallbackBar } from "./ui.js";
-import { searchStudents, learnedMapFor, rememberPick } from "./arabic.js";
+import { h, icon, toast, sound, fmtTime, dayKey, fmtDayFull, initials, confirmBox, sheet, applyPrefs, cachedPrefs, mountFallbackBar, latinDigits } from "./ui.js";
+import { searchStudents, learnedMapFor, rememberPick, toLatinDigits } from "./arabic.js";
 
 const root = document.getElementById("root");
 const S = { settings: null, profile: null, groups: [], gid: null, group: null, students: [], session: null, query: "", last: null, loadError: null };
@@ -467,12 +467,12 @@ function paintScan(el) {
 
 function manualCard() {
   const v = window.prompt("رقم الكارت");
-  if (v) handleCard(v);
+  if (v) handleCard(toLatinDigits(v));
 }
 
 function paintSearch(box) {
   box.innerHTML = "";
-  const input = h("input", { class: "input reg-search-input", placeholder: "اكتب اسم الطالب أو الكود…", value: S.query });
+  const input = latinDigits(h("input", { class: "input reg-search-input", placeholder: "اكتب اسم الطالب أو الكود…", value: S.query }));
   const results = h("div", { class: "reg-results" });
 
   const paintResults = () => {
