@@ -5,6 +5,8 @@ import { APP_NAME, APP_TAGLINE } from "./config.js";
 import { store, saveErrorInfo, describeAuthError } from "./store.js";
 import { h, icon, toast, sound, fmtTime, dayKey, fmtDayFull, initials, confirmBox, sheet, applyPrefs, cachedPrefs, mountFallbackBar, latinDigits } from "./ui.js";
 import { searchStudents, learnedMapFor, rememberPick, toLatinDigits } from "./arabic.js";
+import { scanMessage, CARD_HINT } from "./nfcstatus.js";
+import { openSessionFor } from "./sessionrollover.js";
 
 const root = document.getElementById("root");
 const S = { settings: null, profile: null, groups: [], gid: null, group: null, students: [], session: null, query: "", last: null, loadError: null };
@@ -201,8 +203,7 @@ async function selectGroup(gid, opts = {}) {
   S.group = g;
   S.query = "";
   try { S.students = await store.listStudents(gid); } catch (e) { S.students = []; }
-  let open = null;
-  try { open = (await store.getOpenSessions()).find((s) => s.groupId === gid) || null; } catch (e) {}
+  let open = await openSessionFor(store, gid, dayKey());
   if (!open && autoOpen) {
     try {
       open = await store.openSession(gid, g.name);
@@ -373,6 +374,14 @@ function groupsView() {
     h("h2", {}, `أهلاً ${(S.profile && S.profile.name) ? S.profile.name : "يا مستر"}`),
     h("p", { class: "muted small mt6" }, fmtDayFull(dayKey()) + " · اضغط على المجموعة تفتح حصتها وتسجل الحضور")
   ));
+  if (reader.status === "unsupported") {
+    const msg = scanMessage("unsupported");
+    wrap.append(h("div", { class: "card card-pad" },
+      h("div", { class: "empty" },
+        h("b", {}, msg.title),
+        h("p", {}, msg.sub)
+      )));
+  }
   if (S.loadError) {
     wrap.append(h("div", { class: "card card-pad" },
       h("div", { class: "empty" },
@@ -454,15 +463,22 @@ function paintScan(el) {
   if (!panel) return;
   panel.innerHTML = "";
   const ready = !!S.session;
+  const msg = scanMessage(reader.status);
+  const canRetry = msg.retry && reader.status !== "starting";
   panel.append(h("div", { class: `door-rings ${ready ? "on" : ""}` },
     h("div", { class: "ring" }), h("div", { class: "ring" }), h("div", { class: "ring" }),
     h("div", { class: "door-core" }, icon("cardTap"))
   ));
   panel.append(
-    h("div", { class: "scan-title" }, ready ? "حط الكارت" : "مفيش حصة مفتوحة"),
-    h("div", { class: "scan-sub" }, ready ? "الكارت بيسجل صاحبه على طول، وبعدها اللي بعده" : "ابدأ الحصة الأول")
+    h("div", { class: "scan-title" }, ready ? msg.title : "مفيش حصة مفتوحة"),
+    h("div", { class: "scan-sub" }, ready ? msg.sub : "ابدأ الحصة الأول")
   );
+  if (canRetry) {
+    panel.append(h("button", { class: "btn btn-soft mt10", type: "button", on: { click: () => startScan() } },
+      reader.status === "off" ? "شغّل القارئ" : "جرّب تاني"));
+  }
   panel.append(h("button", { class: "scan-manual", type: "button", on: { click: manualCard } }, "مفيش قراية؟ اكتب رقم الكارت"));
+  if (ready && reader.status === "on") panel.append(h("div", { class: "tiny muted mt10" }, CARD_HINT));
 }
 
 function manualCard() {
@@ -541,14 +557,55 @@ function paintPresent(box) {
 
 /* ==================== البداية ==================== */
 let scanner = null;
+let scanning = false;
+const reader = { status: "off", error: "" };
+
+function setScan(status, error) {
+  reader.status = status;
+  reader.error = error || "";
+  try { paintScan(); } catch (e) {}
+}
+
 async function startScan() {
-  if (!("NDEFReader" in window)) return;
+  if (scanning || reader.status === "on") return;
+  if (!("NDEFReader" in window)) { setScan("unsupported"); return; }
+  setScan("starting");
+  scanning = true;
   try {
     scanner = new NDEFReader();
+    scanner.addEventListener("reading", (e) => {
+      try { handleCard(cardIdFrom(e)); } catch (err) { console.warn("card read", err); }
+    });
     await scanner.scan();
-    scanner.addEventListener("reading", (e) => handleCard(cardIdFrom(e)));
-  } catch (e) {}
+    setScan("on");
+  } catch (e) {
+    const name = String((e && e.name) || "");
+    if (/NotAllowed|Security/i.test(name)) setScan("denied", name);
+    else if (/NotSupported/i.test(name)) setScan("nfcoff", name);
+    else setScan("error", name || String((e && e.message) || ""));
+  } finally {
+    scanning = false;
+  }
 }
+
+/* الشاشة لازم تفضل صاحية، وإلا الكارت مايتقريش وهي مقفولة */
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    if (!("wakeLock" in navigator) || document.visibilityState !== "visible") return;
+    if (wakeLock) return;
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  } catch (e) {
+    wakeLock = null;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  keepAwake();
+  if (reader.status !== "on" && reader.status !== "unsupported") startScan();
+});
 
 function parseHash() {
   const p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
@@ -564,11 +621,13 @@ async function start() {
   if (r.gid && S.groups.some((g) => g.id === r.gid)) {
     S.gid = r.gid; S.group = S.groups.find((g) => g.id === r.gid);
     try { S.students = await store.listStudents(S.gid); } catch (e) {}
-    try { S.session = (await store.getOpenSessions()).find((s) => s.groupId === S.gid) || null; } catch (e) {}
+    try { S.session = await openSessionFor(store, S.gid, dayKey()); } catch (e) { S.session = null; }
     if (S.session) { try { S.session = (await store.getSession(S.gid, S.session.id)) || S.session; } catch (e) {} }
   }
+  if (!("NDEFReader" in window)) reader.status = "unsupported";
   buildShell();
   render();
+  keepAwake();
   startScan();
   if (!r.gid && S.settings && S.settings.defaultGroupId && S.groups.some((g) => g.id === S.settings.defaultGroupId)) {
     selectGroup(S.settings.defaultGroupId, { autoOpen: true });
