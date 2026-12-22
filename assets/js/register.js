@@ -7,7 +7,7 @@ import { h, icon, toast, sound, fmtTime, dayKey, fmtDayFull, initials, confirmBo
 import { searchStudents, learnedMapFor, rememberPick } from "./arabic.js";
 
 const root = document.getElementById("root");
-const S = { settings: null, profile: null, groups: [], gid: null, group: null, students: [], session: null, query: "", last: null };
+const S = { settings: null, profile: null, groups: [], gid: null, group: null, students: [], session: null, query: "", last: null, loadError: null };
 
 /* ==================== الدخول ==================== */
 function renderLogin() {
@@ -189,7 +189,8 @@ function openSettings() {
 
 /* ==================== البيانات ==================== */
 async function loadGroups() {
-  try { S.groups = await store.listGroups(); } catch (e) { S.groups = []; }
+  try { S.groups = await store.listGroups(); S.loadError = null; }
+  catch (e) { S.groups = []; S.loadError = saveErrorInfo(e); }
 }
 
 async function selectGroup(gid, opts = {}) {
@@ -372,6 +373,15 @@ function groupsView() {
     h("h2", {}, `أهلاً ${(S.profile && S.profile.name) ? S.profile.name : "يا مستر"}`),
     h("p", { class: "muted small mt6" }, fmtDayFull(dayKey()) + " · اضغط على المجموعة تفتح حصتها وتسجل الحضور")
   ));
+  if (S.loadError) {
+    wrap.append(h("div", { class: "card card-pad" },
+      h("div", { class: "empty" },
+        h("b", {}, S.loadError.title),
+        h("p", {}, S.loadError.sub),
+        h("button", { class: "btn btn-soft mt14", type: "button", on: { click: async () => { await loadGroups(); render(); } } }, "جرّب تاني")
+      )));
+    return wrap;
+  }
   if (!S.groups.length) {
     wrap.append(h("div", { class: "card card-pad" }, h("div", { class: "empty" }, h("b", {}, "مفيش مجاميع"), h("p", {}, "اعمل مجموعة من لوحة المستر الأول"))));
     return wrap;
@@ -405,7 +415,7 @@ function sessionView() {
   wrap.append(h("div", { class: "reg-head" },
     h("div", { class: "grow" },
       h("div", { class: "row gap8 wrap" },
-        h("h2", {}, S.group.name),
+        h("h2", {}, (S.group && S.group.name) || "المجموعة"),
         S.session ? h("span", { class: "badge badge-live" }, "شغال دلوقتي") : h("span", { class: "badge badge-off" }, "مقفولة")
       ),
       h("div", { class: "muted small mt6" }, S.session ? "بدأت " + fmtTime(S.session.openedAt) : "اضغط ابدأ الحصة عشان تسجل الحضور")
